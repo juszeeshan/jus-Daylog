@@ -12,7 +12,7 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&':
 
 const CFG = window.APP_CONFIG || {};
 const API = String(CFG.API_URL || '').trim();
-const VERSION = '2026-12-05 · clean-3';
+const VERSION = '2026-12-05 · clean-4';
 const KEY = 'jus-daylog-v1';               // storage key: unchanged, so existing people keep their data
 const EDIT_DAYS = 7;                        // the server accepts edits for today and the 6 days before
 const TASK_MAX = Number(CFG.TASK_NAME_MAX) || 40;   // the Apps Script allows 40 characters (see UPGRADE.md to raise it)
@@ -37,7 +37,8 @@ function loadState() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
     if (s && s.profile && Array.isArray(s.tasks) && s.tasks.length === 10) {
-      return Object.assign(base, { token: s.token || '', tasks: s.tasks, logs: s.logs || {}, dirty: Array.isArray(s.dirty) ? s.dirty : [], ops: s.ops || {},
+      let logs = s.logs || {}; try { const bk = JSON.parse(localStorage.getItem(KEY + '-backup')); if (bk && bk.logs) { logs = Object.assign({}, logs); Object.keys(bk.logs).forEach((d) => { const m = new Set([...(logs[d] || []), ...bk.logs[d]]); logs[d] = [...m]; }); } } catch (e) { /* ignore */ }
+      return Object.assign(base, { token: s.token || '', tasks: s.tasks, logs, dirty: Array.isArray(s.dirty) ? s.dirty : [], ops: s.ops || {},
         profile: Object.assign(base.profile, s.profile) });
     }
   } catch (e) { /* ignore corrupt storage */ }
@@ -51,7 +52,7 @@ function log(msg) {
   } catch (e) { /* ignore */ }
 }
 window.JusLog = log;
-const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* storage may be blocked */ } };
+const persist = () => { try { localStorage.setItem(KEY + '-backup', JSON.stringify({ t: Date.now(), logs: state.logs, tasks: state.tasks })); } catch (e) { /* ignore */ } try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* storage may be blocked */ } };
 
 let tCache = { at: 0, v: '' };
 function today() { const n = Date.now(); if (n - tCache.at > 1000) tCache = { at: n, v: L.todayIn(state.profile.tz) }; return tCache.v; }
@@ -136,7 +137,7 @@ async function sync() {
     if (kind === 'day' && state.ops[key] && serverLogs) {
       const ops = state.ops[key], base = serverLogs[key] || [];
       const before = JSON.stringify(state.logs[key] || []);
-      state.logs[key] = state.tasks.map((x) => x.id).filter((id) => (base.includes(id) && !ops.del.includes(id)) || ops.add.includes(id));
+      state.logs[key] = state.tasks.map((x) => x.id).filter((id) => ((base.includes(id) || (state.logs[key] || []).includes(id)) && !ops.del.includes(id)) || ops.add.includes(id));
       if (JSON.stringify(state.logs[key]) !== before) changedUi = true;   // the other phone's ticks came in
     }
     const snapshot = () => kind === 'day' ? { date: key, done: state.logs[key] || [] } : kind === 'tasks' ? { tasks: state.tasks } : { settings: settingsPayload() };
@@ -158,16 +159,26 @@ async function sync() {
 window.addEventListener('online', () => { sync(); refreshFromServer(); });
 window.addEventListener('offline', setStatus);
 
+let needResend = false;
 function applyServerState(st, since) {
   const mine = (k) => state.dirty.includes(k) || (edited[k] || 0) > since;       // changed on this phone after the request left
+  // This phone's ticks are never thrown away because of the server's copy: the device is the master. Server ticks are added, and if the server
+  // is missing some of ours, the day is queued to be sent again (self-healing).
   const logs = Object.assign({}, st.logs || {});
-  Object.keys(state.logs).forEach((d) => { if (mine('day:' + d)) logs[d] = state.logs[d]; });
-  Object.keys(state.logs).forEach((d) => { const lost = (state.logs[d] || []).filter((x) => !(logs[d] || []).includes(x)); if (lost.length) log('server copy of ' + d + ' lacks ' + lost.join(',') + ' (local ticks replaced)'); });
+  Object.keys(state.logs).forEach((d) => {
+    const mineNow = state.logs[d] || [], srv = logs[d] || [];
+    if (mine('day:' + d)) { logs[d] = mineNow; return; }
+    const union = state.tasks.map((x) => x.id).filter((id) => mineNow.includes(id) || srv.includes(id));
+    logs[d] = union;
+    if (union.length !== srv.length) { log('server copy of ' + d + ' lacks ' + union.filter((x) => !srv.includes(x)).join(',') + ' - sending again'); if (!state.dirty.includes('day:' + d)) state.dirty.push('day:' + d); needResend = true; }
+  });
+  Object.keys({}).forEach((d) => { const lost = (state.logs[d] || []).filter((x) => !(logs[d] || []).includes(x)); if (lost.length) log('server copy of ' + d + ' lacks ' + lost.join(',') + ' (local ticks replaced)'); });
   state.logs = logs;
   if (!mine('tasks') && st.tasks && st.tasks.length === 10) state.tasks = st.tasks;
   const server = Object.assign({}, freshState().profile, st.profile);
   state.profile = mine('settings') ? Object.assign(server, state.profile, { username: server.username, identifier: server.identifier, type: server.type }) : server;
   tCache.at = 0; persist();
+  if (needResend && !syncing) { needResend = false; setTimeout(sync, 300); }
 }
 async function refreshFromServer(force) {
   if (isDemo() || !state.token || !navigator.onLine || (syncing && !force)) return;
