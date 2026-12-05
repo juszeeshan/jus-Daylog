@@ -12,7 +12,7 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&':
 
 const CFG = window.APP_CONFIG || {};
 const API = String(CFG.API_URL || '').trim();
-const VERSION = '2026-12-05 · clean-2';
+const VERSION = '2026-12-05 · clean-3';
 const KEY = 'jus-daylog-v1';               // storage key: unchanged, so existing people keep their data
 const EDIT_DAYS = 7;                        // the server accepts edits for today and the 6 days before
 const TASK_MAX = Number(CFG.TASK_NAME_MAX) || 40;   // the Apps Script allows 40 characters (see UPGRADE.md to raise it)
@@ -46,7 +46,9 @@ function loadState() {
 let state = loadState();
 // A small diagnostics log kept on this phone (Settings > Diagnostics). It helps find sync problems; it never leaves the device unless you copy it.
 function log(msg) {
-  try { const a = JSON.parse(localStorage.getItem('jd-log') || '[]'); a.push(new Date().toISOString().slice(5, 19).replace('T', ' ') + ' ' + msg); localStorage.setItem('jd-log', JSON.stringify(a.slice(-60))); } catch (e) { /* ignore */ }
+  try { const a = JSON.parse(localStorage.getItem('jd-log') || '[]'); a.push(new Date().toISOString().slice(5, 19).replace('T', ' ') + ' ' + msg); localStorage.setItem('jd-log', JSON.stringify(a.slice(-60)));
+    const pre = document.getElementById('log-pre'); if (pre) { pre.textContent = a.slice(-25).join('\n'); pre.scrollTop = pre.scrollHeight; }   // live: shows at once
+  } catch (e) { /* ignore */ }
 }
 window.JusLog = log;
 const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* storage may be blocked */ } };
@@ -328,7 +330,7 @@ function installCard() {
 function diagCard() {
   let lines = []; try { lines = JSON.parse(localStorage.getItem('jd-log') || '[]'); } catch (e) { /* ignore */ }
   return `<section class="card"><b>Diagnostics</b><p class="muted" style="font-size:12px;margin:4px 0">Version ${esc(VERSION)} · ${isDemo() ? 'demo' : state.dirty.length + ' change(s) waiting to sync'}</p>`
-    + `<details><summary class="muted" style="font-size:13px">Recent activity</summary><pre style="white-space:pre-wrap;font-size:11px;max-height:220px;overflow:auto">${esc(lines.slice(-25).join('\n') || 'Nothing yet')}</pre><button class="btn secondary small" id="copy-log">Copy</button></details></section>`;
+    + `<details open><summary class="muted" style="font-size:13px">Recent activity</summary><pre id="log-pre" style="white-space:pre-wrap;font-size:11px;max-height:220px;overflow:auto">${esc(lines.slice(-25).join('\n') || 'Nothing yet')}</pre><button class="btn secondary small" id="copy-log">Copy</button></details></section>`;
 }
 function settingsView() {
   const p = state.profile, r = p.reminders || { enabled: false, times: [] }, n = state.tasks.length, mode = modeOf(p.theme);
