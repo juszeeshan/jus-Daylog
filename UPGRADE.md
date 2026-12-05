@@ -28,3 +28,9 @@ Do step 3 only after steps 1–2, otherwise long names will be refused by the se
 - Fixed: a ticked task could jump back off when an older answer from the server arrived late.
 - Task names show a counter (`23/40`) instead of silently cutting.
 - Dropped (they only served the Steps card/widget): background-sync, periodic-sync, Windows widget and share-target.
+
+## Update 2 (5 Dec): ticks and notifications
+- Replace `app.js`, `push.js`, `sw.js`, `daylog/sw.js` on GitHub with the new ones (same names).
+- In Apps Script replace the whole `Push.gs` with the new one, then **Deploy → Manage deployments → ✏ → New version → Deploy**. No other script changes.
+- New: Settings → **Diagnostics** shows the app version and recent activity. If a tick ever goes missing again, tap **Copy** there and send it to me.
+- New: in Apps Script run **`pshDiagnose`** to check notifications step by step (see `docs/PUSH-SETUP.md`, last section).

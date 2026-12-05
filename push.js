@@ -18,16 +18,29 @@
     if (!firebase.apps.length) firebase.initializeApp(F);
     return firebase.messaging();
   }
+  // Turn Firebase's technical errors into something a person can act on (the raw text is also kept in Settings > Diagnostics).
+  function friendly(x) {
+    const raw = String((x && (x.code || x.message)) || x), L = window.JusLog; if (L) L('push error: ' + raw.slice(0, 160));
+    if (/permission-blocked|denied/i.test(raw)) return 'Notifications are blocked for this site. Allow them in your browser or phone settings, then try again.';
+    if (/token-subscribe-failed|authentication credential|API key|403|401/i.test(raw)) return 'Firebase refused the registration. Check the apiKey / appId / VAPID key in config.js, and in Google Cloud enable the "Firebase Cloud Messaging Registration API" (see docs/PUSH-SETUP.md). (' + raw.slice(0, 60) + ')';
+    if (/failed-service-worker|service-worker|sw-registration/i.test(raw)) return 'The app\'s background worker did not start. Close the app fully, open it again, and retry.';
+    if (/unsupported-browser/i.test(raw)) return 'This browser does not support phone notifications.';
+    return 'Could not turn on notifications: ' + raw.slice(0, 120);
+  }
   async function enable(ask) {
     if (!supported()) throw new Error(isIos && !standalone() ? 'On iPhone, first add the app to your Home Screen (Share → Add to Home Screen) and open it from there.' : 'This browser does not support phone notifications.');
     if (!tokenOf()) throw new Error('Sign in first.');
     if (Notification.permission === 'default' && ask) await Notification.requestPermission();
     if (Notification.permission !== 'granted') throw new Error(Notification.permission === 'denied' ? 'Notifications are blocked. Allow them in your browser or phone settings for this app.' : 'Permission was not given.');
     const reg = await navigator.serviceWorker.ready, m = await messaging();
-    const t = await m.getToken({ vapidKey: VAPID, serviceWorkerRegistration: reg });
+    let t;
+    try { t = await m.getToken({ vapidKey: VAPID, serviceWorkerRegistration: reg }); }
+    catch (x) { throw new Error(friendly(x)); }
     if (!t) throw new Error('Could not get a notification token.');
     const r = await api({ action: 'savePushToken', token: tokenOf(), pushToken: t, platform: isIos ? 'iOS' : /android/i.test(navigator.userAgent) ? 'Android' : 'Web' });
-    if (!r.ok) throw new Error(r.error || 'The server refused the token.');
+    if (!r.ok) { if (window.JusLog) window.JusLog('push: server refused token: ' + (r.error || r.code)); throw new Error(r.error || 'The server refused the token.'); }
+    if (window.JusLog) window.JusLog('push: phone registered' + (r.configured === false ? ' (server keys NOT set up yet)' : ''));
+    if (r.configured === false) throw new Error('This phone is registered, but the server has no Firebase keys yet (Apps Script > Script properties). Run pshDiagnose in Apps Script.');
     try { localStorage.setItem('jd-push', t); } catch (e) { /* ignore */ }
     return r;
   }
@@ -58,7 +71,7 @@
     try {
       if (act === 'on') { await enable(true); msg = 'On for this phone ✅'; redraw(); }
       else if (act === 'off') { await disable(); msg = 'Turned off for this phone.'; redraw(); }
-      else if (act === 'test') { const r = await api({ action: 'sendTestPush', token: tokenOf() }); say(r.ok ? 'Test sent — it should arrive in a few seconds.' : (r.error || 'Could not send.')); }
+      else if (act === 'test') { const r = await api({ action: 'sendTestPush', token: tokenOf() }); if (window.JusLog) window.JusLog('push test: ' + (r.ok ? 'sent' : r.error)); say(r.ok ? 'Test sent — it should arrive in a few seconds.' : (r.error || 'Could not send.')); }
     } catch (x) { say(x.message || String(x)); }
     busy = false;
   }, true);

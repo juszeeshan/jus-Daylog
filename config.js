@@ -18,7 +18,7 @@ window.APP_CONFIG = {
   // Optional: link to your Android APK (upload it to GitHub and paste its link). Leave empty to show how to make one.
   APK_URL: "",
   // Longest task name. The Apps Script allows 40 unless you raise it there too (see UPGRADE.md, step 5).
-  TASK_NAME_MAX: 80,
+  TASK_NAME_MAX: 40,
   APP_NAME: "Jus Daylog",
   APP_URL: "https://juszeeshan.github.io/jus-Daylog/"
 };

@@ -12,6 +12,7 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&':
 
 const CFG = window.APP_CONFIG || {};
 const API = String(CFG.API_URL || '').trim();
+const VERSION = '2026-12-05 · clean-2';
 const KEY = 'jus-daylog-v1';               // storage key: unchanged, so existing people keep their data
 const EDIT_DAYS = 7;                        // the server accepts edits for today and the 6 days before
 const TASK_MAX = Number(CFG.TASK_NAME_MAX) || 40;   // the Apps Script allows 40 characters (see UPGRADE.md to raise it)
@@ -27,7 +28,7 @@ const isDemo = () => !API || state.token === 'demo';
 const deviceTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata'; } catch (e) { return 'Asia/Kolkata'; } };
 function freshState() {
   const tz = deviceTz();
-  return { token: '', dirty: [], tasks: defaultTasks(), logs: {},
+  return { token: '', dirty: [], ops: {}, tasks: defaultTasks(), logs: {},
     profile: { name: 'Guest', identifier: '', type: 'demo', email: '', tz, startDate: L.todayIn(tz), cycleStartMonth: 7,
       reminders: { enabled: false, times: [] }, username: '', goalStars: 3, discoverable: false, theme: 'auto' } };
 }
@@ -36,13 +37,18 @@ function loadState() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
     if (s && s.profile && Array.isArray(s.tasks) && s.tasks.length === 10) {
-      return Object.assign(base, { token: s.token || '', tasks: s.tasks, logs: s.logs || {}, dirty: Array.isArray(s.dirty) ? s.dirty : [],
+      return Object.assign(base, { token: s.token || '', tasks: s.tasks, logs: s.logs || {}, dirty: Array.isArray(s.dirty) ? s.dirty : [], ops: s.ops || {},
         profile: Object.assign(base.profile, s.profile) });
     }
   } catch (e) { /* ignore corrupt storage */ }
   return base;
 }
 let state = loadState();
+// A small diagnostics log kept on this phone (Settings > Diagnostics). It helps find sync problems; it never leaves the device unless you copy it.
+function log(msg) {
+  try { const a = JSON.parse(localStorage.getItem('jd-log') || '[]'); a.push(new Date().toISOString().slice(5, 19).replace('T', ' ') + ' ' + msg); localStorage.setItem('jd-log', JSON.stringify(a.slice(-60))); } catch (e) { /* ignore */ }
+}
+window.JusLog = log;
 const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* storage may be blocked */ } };
 
 let tCache = { at: 0, v: '' };
@@ -114,19 +120,37 @@ const settingsPayload = () => { const p = state.profile; return { name: p.name, 
 async function sync() {
   if (isDemo() || !state.token || syncing || !navigator.onLine) { setStatus(); return; }
   syncing = true; setStatus();
-  let retry = false;
+  let retry = false, serverLogs = null, changedUi = false;
   for (const item of [...state.dirty]) {
     const kind = item.split(':')[0], key = item.slice(kind.length + 1);
-    const snapshot = () => kind === 'day' ? { date: key, done: state.logs[key] || [] } : kind === 'tasks' ? { tasks: state.tasks } : { settings: settingsPayload() };
     if (!['day', 'tasks', 'settings'].includes(kind)) { state.dirty = state.dirty.filter((x) => x !== item); continue; }
-    const payload = snapshot();
+    if (kind === 'day' && state.ops[key] && !serverLogs) {
+      // Another phone or tab may have ticked other tasks of this day. Fetch the server's copy and apply only MY ticks/unticks on top of it,
+      // so one device can never overwrite the other's ticks with an older list.
+      const since = rev, g = await api('getState');
+      if (!g.ok) { if (g.code === 'auth') { state.token = ''; syncing = false; persist(); render(); toast('Session expired. Please sign in again.'); return; } retry = true; log('sync: could not read server (' + (g.error || g.code) + ')'); break; }
+      applyServerState(g, since); serverLogs = g.logs || {};
+    }
+    if (kind === 'day' && state.ops[key] && serverLogs) {
+      const ops = state.ops[key], base = serverLogs[key] || [];
+      const before = JSON.stringify(state.logs[key] || []);
+      state.logs[key] = state.tasks.map((x) => x.id).filter((id) => (base.includes(id) && !ops.del.includes(id)) || ops.add.includes(id));
+      if (JSON.stringify(state.logs[key]) !== before) changedUi = true;   // the other phone's ticks came in
+    }
+    const snapshot = () => kind === 'day' ? { date: key, done: state.logs[key] || [] } : kind === 'tasks' ? { tasks: state.tasks } : { settings: settingsPayload() };
+    const payload = snapshot(), opsBefore = JSON.stringify(state.ops[key] || null);
     const r = await api(kind === 'day' ? 'saveDay' : kind === 'tasks' ? 'saveTasks' : 'saveSettings', payload);
-    if (r.ok) { if (JSON.stringify(snapshot()) === JSON.stringify(payload)) state.dirty = state.dirty.filter((x) => x !== item); else retry = true; }   // changed meanwhile: send again
+    if (r.ok) {
+      log('saved ' + item + (kind === 'day' ? ' [' + payload.done.join(',') + ']' : ''));
+      if (JSON.stringify(snapshot()) === JSON.stringify(payload) && JSON.stringify(state.ops[key] || null) === opsBefore) { state.dirty = state.dirty.filter((x) => x !== item); if (kind === 'day') delete state.ops[key]; }
+      else retry = true;                                     // changed while saving: send again
+    }
     else if (r.code === 'auth') { state.token = ''; syncing = false; persist(); render(); toast('Session expired. Please sign in again.'); return; }
-    else if (r.code === 'invalid') { state.dirty = state.dirty.filter((x) => x !== item); toast(r.error || 'Could not save a change'); refreshFromServer(true); }
-    else { retry = true; break; }  // network/server trouble: keep the queue and try later
+    else if (r.code === 'invalid') { log('REJECTED ' + item + ': ' + r.error); state.dirty = state.dirty.filter((x) => x !== item); if (kind === 'day') delete state.ops[key]; toast(r.error || 'Could not save a change'); refreshFromServer(true); }
+    else { log('save failed ' + item + ': ' + (r.error || r.code)); retry = true; break; }  // network/server trouble: keep the queue and try later
   }
   syncing = false; persist(); setStatus();
+  if (changedUi) render();
   if (retry || state.dirty.length) setTimeout(sync, 8000);
 }
 window.addEventListener('online', () => { sync(); refreshFromServer(); });
@@ -136,6 +160,7 @@ function applyServerState(st, since) {
   const mine = (k) => state.dirty.includes(k) || (edited[k] || 0) > since;       // changed on this phone after the request left
   const logs = Object.assign({}, st.logs || {});
   Object.keys(state.logs).forEach((d) => { if (mine('day:' + d)) logs[d] = state.logs[d]; });
+  Object.keys(state.logs).forEach((d) => { const lost = (state.logs[d] || []).filter((x) => !(logs[d] || []).includes(x)); if (lost.length) log('server copy of ' + d + ' lacks ' + lost.join(',') + ' (local ticks replaced)'); });
   state.logs = logs;
   if (!mine('tasks') && st.tasks && st.tasks.length === 10) state.tasks = st.tasks;
   const server = Object.assign({}, freshState().profile, st.profile);
@@ -146,6 +171,7 @@ async function refreshFromServer(force) {
   if (isDemo() || !state.token || !navigator.onLine || (syncing && !force)) return;
   const since = rev, r = await api('getState');
   if (r.ok) { applyServerState(r, since); applyTheme(state.profile.theme, false); render(); }
+  else if (r.code !== 'auth') log('refresh failed: ' + (r.error || r.code));
   else if (r.code === 'auth') { state.token = ''; persist(); render(); }
 }
 
@@ -299,6 +325,11 @@ function installCard() {
     + `<div class="muted${open('short')}" style="font-size:13px">Android: Chrome menu <b>⋮</b> → <b>Add to Home screen</b> → <b>Create shortcut</b>.<br>iPhone: Safari <b>Share</b> → <b>Add to Home Screen</b>.<br>When asked, tap <b>Allow</b> for notifications so reminders can reach you (on iPhone, only from the installed app).</div>`
     + apk + '</div></section>';
 }
+function diagCard() {
+  let lines = []; try { lines = JSON.parse(localStorage.getItem('jd-log') || '[]'); } catch (e) { /* ignore */ }
+  return `<section class="card"><b>Diagnostics</b><p class="muted" style="font-size:12px;margin:4px 0">Version ${esc(VERSION)} · ${isDemo() ? 'demo' : state.dirty.length + ' change(s) waiting to sync'}</p>`
+    + `<details><summary class="muted" style="font-size:13px">Recent activity</summary><pre style="white-space:pre-wrap;font-size:11px;max-height:220px;overflow:auto">${esc(lines.slice(-25).join('\n') || 'Nothing yet')}</pre><button class="btn secondary small" id="copy-log">Copy</button></details></section>`;
+}
 function settingsView() {
   const p = state.profile, r = p.reminders || { enabled: false, times: [] }, n = state.tasks.length, mode = modeOf(p.theme);
   const notif = 'Notification' in window ? Notification.permission : 'unsupported', devTz = deviceTz();
@@ -317,6 +348,7 @@ function settingsView() {
     + '<div id="push-slot"></div>'
     + `<section class="card"><b>Reminders</b><p class="muted">${isDemo() ? 'Reminders by e-mail need the Google backend. ' : 'Reminders are sent by your Google script even when the app is closed. '}Turn on <b>Phone notifications</b> above (if shown) to get them like any other app. Otherwise the browser can only remind you while the app is open.</p>`
     + `<button class="btn secondary" id="notif" ${notif === 'unsupported' ? 'disabled' : ''}>${notif === 'granted' ? '🔔 Browser notifications on' : notif === 'denied' ? '🔕 Blocked in browser settings' : 'Allow browser notifications'}</button></section>`
+    + diagCard()
     + `<section class="card"><b>Account</b><p class="muted">${esc(p.identifier || 'Local demo account')}</p><div class="stack">${isDemo() ? '<button class="btn secondary" id="reset-demo">Reset demo data</button>' + (API ? '<button class="btn" id="leave-demo">Create account / sign in</button>' : '') : '<button class="btn secondary" id="logout">Log out</button>'}</div></section>`;
 }
 
@@ -454,6 +486,10 @@ function toggleTask(box) {
   const before = starsFor(d), set = new Set(state.logs[d] || []);
   if (box.checked) set.add(id); else set.delete(id);
   state.logs[d] = state.tasks.map((x) => x.id).filter((x) => set.has(x));
+  const op = state.ops[d] = state.ops[d] || { add: [], del: [] };      // what I changed, so a save can be merged with the server's copy
+  const drop = (a, x) => a.filter((y) => y !== x);
+  if (box.checked) { op.add = op.add.includes(id) ? op.add : op.add.concat(id); op.del = drop(op.del, id); } else { op.del = op.del.includes(id) ? op.del : op.del.concat(id); op.add = drop(op.add, id); }
+  log((box.checked ? 'tick ' : 'untick ') + id + ' on ' + d);
   queue('day:' + d);
   const after = starsFor(d);
   render();
@@ -490,6 +526,7 @@ document.addEventListener('click', async (e) => {
     case 'leave-demo': state = freshState(); edited = {}; persist(); ui.authMode = 'register'; applyTheme('auto', false); render(true); break;
     case 'forgot': ui.authMode = 'reset'; ui.resetStep = 1; render(true); break;
     case 'save-settings': saveSettings(); break;
+    case 'copy-log': { let t = ''; try { t = 'Jus Daylog ' + VERSION + '\n' + JSON.parse(localStorage.getItem('jd-log') || '[]').join('\n'); } catch (x) { /* ignore */ } try { await navigator.clipboard.writeText(t); toast('Copied'); } catch (x) { toast('Could not copy'); } break; }
     case 'use-device-tz': state.profile.tz = deviceTz(); tCache.at = 0; queue('settings'); render(); break;
     case 'logout': { ui.authMode = 'login'; try { await sync(); await api('logout'); } catch (x) { /* ignore */ } state = freshState(); edited = {}; ui.friends = null; ui.matches = []; ui.tab = IS_DAYLOG ? 'daylog' : 'wheel'; persist(); applyTheme('auto', false); render(true); break; }
     case 'reset-demo': if (confirm('Delete all demo data on this device?')) { state = freshState(); state.token = 'demo'; edited = {}; persist(); applyTheme('auto', false); ui.selected = today(); render(); } break;
@@ -536,6 +573,10 @@ document.addEventListener('input', (e) => {
   }
 });
 
+window.addEventListener('storage', (e) => {                    // another tab/window of the app saved: show its data instead of overwriting it later
+  if (e.key !== KEY || !e.newValue) return;
+  state = loadState(); tCache.at = 0; applyTheme(state.profile.theme, false); render();
+});
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); ui.deferredInstall = e; });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { rolloverIfNewDay(); refreshFromServer(); checkReminders(); } });
 
