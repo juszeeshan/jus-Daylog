@@ -12,7 +12,7 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&':
 
 const CFG = window.APP_CONFIG || {};
 const API = String(CFG.API_URL || '').trim();
-const VERSION = '2026-12-05 · clean-4';
+const VERSION = '2026-12-05 · clean-5';
 const KEY = 'jus-daylog-v1';               // storage key: unchanged, so existing people keep their data
 const EDIT_DAYS = 7;                        // the server accepts edits for today and the 6 days before
 const TASK_MAX = Number(CFG.TASK_NAME_MAX) || 40;   // the Apps Script allows 40 characters (see UPGRADE.md to raise it)
@@ -28,7 +28,7 @@ const isDemo = () => !API || state.token === 'demo';
 const deviceTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Kolkata'; } catch (e) { return 'Asia/Kolkata'; } };
 function freshState() {
   const tz = deviceTz();
-  return { token: '', dirty: [], ops: {}, tasks: defaultTasks(), logs: {},
+  return { token: '', dirty: [], ops: {}, extra: {}, tasks: defaultTasks(), logs: {},
     profile: { name: 'Guest', identifier: '', type: 'demo', email: '', tz, startDate: L.todayIn(tz), cycleStartMonth: 7,
       reminders: { enabled: false, times: [] }, username: '', goalStars: 3, discoverable: false, theme: 'auto' } };
 }
@@ -38,7 +38,7 @@ function loadState() {
     const s = JSON.parse(localStorage.getItem(KEY));
     if (s && s.profile && Array.isArray(s.tasks) && s.tasks.length === 10) {
       let logs = s.logs || {}; try { const bk = JSON.parse(localStorage.getItem(KEY + '-backup')); if (bk && bk.logs) { logs = Object.assign({}, logs); Object.keys(bk.logs).forEach((d) => { const m = new Set([...(logs[d] || []), ...bk.logs[d]]); logs[d] = [...m]; }); } } catch (e) { /* ignore */ }
-      return Object.assign(base, { token: s.token || '', tasks: s.tasks, logs, dirty: Array.isArray(s.dirty) ? s.dirty : [], ops: s.ops || {},
+      return Object.assign(base, { token: s.token || '', tasks: s.tasks, logs, extra: s.extra || {}, dirty: Array.isArray(s.dirty) ? s.dirty : [], ops: s.ops || {},
         profile: Object.assign(base.profile, s.profile) });
     }
   } catch (e) { /* ignore corrupt storage */ }
@@ -60,6 +60,13 @@ const startDate = () => state.profile.startDate || today();
 const goal = () => Math.min(5, Math.max(1, Number(state.profile.goalStars) || 3));
 const doneOf = (d) => (state.logs[d] || []).length;
 const starsFor = (d) => starsOf(doneOf(d), state.tasks.length);
+/* per-day amounts and notes: state.extra[date][taskId] = { v: amount, n: note }; partial credit = amount / target for tasks that have a target */
+const cleanExtra = (o) => { const out = {}; state.tasks.forEach((t) => { const e = o && o[t.id]; if (!e) return; const x = {}; if (e.v !== undefined && e.v !== null && e.v !== '' && isFinite(Number(e.v))) x.v = Number(e.v); const n = String(e.n || '').trim().slice(0, 200); if (n) x.n = n; if (x.v !== undefined || x.n) out[t.id] = x; }); return out; };
+const extraOf = (d, id) => (state.extra[d] && state.extra[d][id]) || {};
+const creditOf = (d, t) => { if ((state.logs[d] || []).includes(t.id)) return 1; const e = extraOf(d, t.id); return t.target > 0 && e.v > 0 ? Math.min(1, e.v / t.target) : 0; };
+const scoreFor = (d) => Math.round(state.tasks.reduce((a, t) => a + creditOf(d, t), 0) * 5 / (state.tasks.length || 10) * 10) / 10;
+const hasPartial = (d) => state.tasks.some((t) => { const c = creditOf(d, t); return c > 0 && c < 1; });
+const fmtNum = (v) => (v === undefined || v === null || v === '' ? '' : String(Math.round(Number(v) * 100) / 100));
 const editable = (d) => d <= today() && d >= addDays(today(), -(EDIT_DAYS - 1)) && d >= startDate();
 const myStreak = () => L.streak(state.logs, goal(), today());
 const startMonth = () => Number(state.profile.cycleStartMonth) || 7;
@@ -67,7 +74,7 @@ const cycleYear = () => L.cycleStartYear(today(), startMonth()) + ui.yearOffset;
 const cycleLabel = () => { const y = cycleYear(); return startMonth() === 1 ? String(y) : `${y}–${String(y + 1).slice(2)}`; };
 
 // What is on screen right now (never saved).
-const ui = { tab: IS_DAYLOG ? 'daylog' : 'wheel', selected: today(), picked: false, yearOffset: 0, authMode: 'register', resetStep: 0, resetId: '',
+const ui = { tab: IS_DAYLOG ? 'daylog' : 'wheel', selected: today(), note: '', picked: false, yearOffset: 0, authMode: 'register', resetStep: 0, resetId: '',
   friends: null, matches: [], addPrefill: '', pendingInvite: '', deferredInstall: null, help: '' };
 
 let toastT;
@@ -140,7 +147,7 @@ async function sync() {
       state.logs[key] = state.tasks.map((x) => x.id).filter((id) => ((base.includes(id) || (state.logs[key] || []).includes(id)) && !ops.del.includes(id)) || ops.add.includes(id));
       if (JSON.stringify(state.logs[key]) !== before) changedUi = true;   // the other phone's ticks came in
     }
-    const snapshot = () => kind === 'day' ? { date: key, done: state.logs[key] || [] } : kind === 'tasks' ? { tasks: state.tasks } : { settings: settingsPayload() };
+    const snapshot = () => kind === 'day' ? { date: key, done: state.logs[key] || [], extra: cleanExtra(state.extra[key]) } : kind === 'tasks' ? { tasks: state.tasks } : { settings: settingsPayload() };
     const payload = snapshot(), opsBefore = JSON.stringify(state.ops[key] || null);
     const r = await api(kind === 'day' ? 'saveDay' : kind === 'tasks' ? 'saveTasks' : 'saveSettings', payload);
     if (r.ok) {
@@ -174,6 +181,15 @@ function applyServerState(st, since) {
   });
   Object.keys({}).forEach((d) => { const lost = (state.logs[d] || []).filter((x) => !(logs[d] || []).includes(x)); if (lost.length) log('server copy of ' + d + ' lacks ' + lost.join(',') + ' (local ticks replaced)'); });
   state.logs = logs;
+  const ex = Object.assign({}, st.extra || {}), dayKeys = new Set(Object.keys(ex).concat(Object.keys(state.extra)));
+  dayKeys.forEach((d) => {                                           // amounts/notes: this phone's entries win; missing ones are sent again
+    const srv = ex[d] || {}, loc = state.extra[d] || {};
+    if (mine('day:' + d)) { if (Object.keys(loc).length) ex[d] = loc; else delete ex[d]; return; }
+    const merged = cleanExtra(Object.assign({}, srv, loc));
+    if (Object.keys(merged).length) ex[d] = merged; else delete ex[d];
+    if (JSON.stringify(merged) !== JSON.stringify(cleanExtra(srv))) { log('server copy of ' + d + ' lacks notes - sending again'); if (!state.dirty.includes('day:' + d)) state.dirty.push('day:' + d); needResend = true; }
+  });
+  state.extra = ex;
   if (!mine('tasks') && st.tasks && st.tasks.length === 10) state.tasks = st.tasks;
   const server = Object.assign({}, freshState().profile, st.profile);
   state.profile = mine('settings') ? Object.assign(server, state.profile, { username: server.username, identifier: server.identifier, type: server.type }) : server;
@@ -202,11 +218,21 @@ function cycleStats() {
   return { pct: L.completionPct(state.logs, from, to, state.tasks.length), five };
 }
 
+function taskRow(t, d, ed, mark) {
+  const done = (state.logs[d] || []).includes(t.id), e = extraOf(d, t.id), open = ui.note === d + '|' + t.id, tg = t.target > 0;
+  const c = creditOf(d, t), pct = !done && tg && c > 0 ? ` <small class="muted">${Math.round(c * 100)}%</small>` : '';
+  const sub = (tg && e.v !== undefined ? `${fmtNum(e.v)}/${fmtNum(t.target)}${t.unit ? ' ' + esc(t.unit) : ''}` : '') + (e.n ? (tg && e.v !== undefined ? ' · ' : '') + esc(e.n) : '');
+  return `<div class="task-wrap"><div class="task-line"><label class="day-row compact-task"><input class="task-check" type="checkbox" data-task="${t.id}" data-day="${d}" ${done ? 'checked' : ''} ${ed ? '' : 'disabled'}><span class="task-name">${esc(t.name)}${pct}</span>${mark || ''}</label>`
+    + `<button class="note-btn" data-note-toggle="${d}|${t.id}" aria-label="Amount and note" aria-expanded="${open}">${e.n || e.v !== undefined ? '📝' : '＋'}</button></div>`
+    + (sub && !open ? `<div class="task-sub muted">${sub}</div>` : '')
+    + (open ? `<div class="task-detail">${tg ? `<label>Done today<input type="number" inputmode="decimal" min="0" step="any" data-amount="${t.id}" data-day="${d}" value="${esc(fmtNum(e.v))}" ${ed ? '' : 'disabled'} placeholder="of ${fmtNum(t.target)}"> ${esc(t.unit || '')}</label>` : ''}<label>Note<input type="text" maxlength="200" data-note="${t.id}" data-day="${d}" value="${esc(e.n || '')}" ${ed ? '' : 'disabled'} placeholder="e.g. walked less today"></label></div>` : '')
+    + '</div>';
+}
 function todayCard() {
   const T = today(), done = state.logs[T] || [], n = state.tasks.length;
-  return `<section class="card daily-task-card"><div class="top"><div><b>Today's To-Do</b><div class="muted">${done.length} of ${n} completed · ${n - done.length} remaining</div></div>`
+  return `<section class="card daily-task-card"><div class="top"><div><b>Today's To-Do</b><div class="muted">${done.length} of ${n} completed · ${n - done.length} remaining${hasPartial(T) ? ` · score ${scoreFor(T)}★` : ''}</div></div>`
     + `<button class="btn secondary small" data-tab="tasks">Edit tasks</button></div><div class="progress"><i style="width:${done.length / n * 100}%"></i></div>`
-    + `<div class="daily-task-list">${state.tasks.map((t) => `<label class="day-row compact-task"><input class="task-check" type="checkbox" data-task="${t.id}" data-day="${T}" ${done.includes(t.id) ? 'checked' : ''} ${editable(T) ? '' : 'disabled'}><span class="task-name">${esc(t.name)}</span></label>`).join('')}</div></section>`;
+    + `<div class="daily-task-list">${state.tasks.map((t) => taskRow(t, T, editable(T))).join('')}</div></section>`;
 }
 
 function overviewCard() {
@@ -251,9 +277,9 @@ function panel(d) {
   else if (past) note = `<span class="ok">✓ ${done.length} done</span> · <span class="bad">✗ ${n - done.length} missed</span>`;
   else note = `Goal ${goal()}★ = ${Math.ceil(goal() * n / 5)} tasks`;
   const mark = (id) => done.includes(id) ? '<span style="color:var(--green)">✓</span>' : past ? '<span class="bad">✗</span>' : '<span style="color:var(--muted)">○</span>';
-  return `<section class="card" id="day-panel"><div class="top"><div><b>${esc(label)}${d === T ? ' · Today' : ''}</b><div class="muted">${starsHtml(starsFor(d))} · ${ed ? 'Editable' : 'Read only'}</div></div><span class="pill">${done.length}/${n}</span></div>`
+  return `<section class="card" id="day-panel"><div class="top"><div><b>${esc(label)}${d === T ? ' · Today' : ''}</b><div class="muted">${starsHtml(starsFor(d))}${hasPartial(d) ? ` ${scoreFor(d)}★` : ''} · ${ed ? 'Editable' : 'Read only'}</div></div><span class="pill">${done.length}/${n}</span></div>`
     + `<div class="progress"><i style="width:${done.length / n * 100}%"></i></div><p class="muted sum">${note}${!ed && d <= T && d >= start ? ` · only the last ${EDIT_DAYS} days can be edited` : ''}</p>`
-    + state.tasks.map((t) => `<label class="day-row"><input class="task-check" type="checkbox" data-task="${t.id}" data-day="${d}" ${done.includes(t.id) ? 'checked' : ''} ${ed ? '' : 'disabled'}><span class="task-name">${esc(t.name)}</span>${mark(t.id)}</label>`).join('')
+    + state.tasks.map((t) => taskRow(t, d, ed, mark(t.id))).join('')
     + '<div class="top" style="margin-top:12px"><button class="btn secondary small" data-shift="-1">← Previous</button><button class="btn secondary small" data-shift="1">Next →</button></div></section>';
 }
 
@@ -280,7 +306,7 @@ function monthView() {
 }
 
 function tasksView() {
-  return `<h2>Your 10 daily tasks</h2><p class="muted">Rename any task (up to ${TASK_MAX} characters). Your history stays attached to its slot.</p><section class="card">${state.tasks.map((t, i) => `<div class="field-row"><span>Task ${i + 1}</span><input maxlength="${TASK_MAX}" data-rename="${t.id}" value="${esc(t.name)}"><div class="counter${t.name.length >= TASK_MAX ? ' max' : ''}" data-counter="${t.id}">${t.name.length}/${TASK_MAX}</div></div>`).join('')}</section>`;
+  return `<h2>Your 10 daily tasks</h2><p class="muted">Rename any task (up to ${TASK_MAX} characters). Your history stays attached to its slot. Add a <b>target</b> (for example 2000 steps) and you can enter what you really did: 1500 of 2000 counts as 0.75 of a task in your score.</p><section class="card">${state.tasks.map((t, i) => `<div class="field-row"><span>Task ${i + 1}</span><input maxlength="${TASK_MAX}" data-rename="${t.id}" value="${esc(t.name)}"><div class="counter${t.name.length >= TASK_MAX ? ' max' : ''}" data-counter="${t.id}">${t.name.length}/${TASK_MAX}</div></div><div class="field-row target-row"><span></span><input type="number" inputmode="decimal" min="0" step="any" data-target="${t.id}" value="${esc(fmtNum(t.target))}" placeholder="Target (optional)"><input maxlength="12" data-unit="${t.id}" value="${esc(t.unit || '')}" placeholder="unit"></div>`).join('')}</section>`;
 }
 
 /* friends */
@@ -493,16 +519,31 @@ async function saveSettings() {
   ui.yearOffset = 0; ui.selected = today(); ui.picked = false; persist(); toast('Settings saved'); render();
 }
 
-function toggleTask(box) {
-  const id = box.dataset.task, d = box.dataset.day || ui.selected;
-  if (!editable(d)) { box.checked = !box.checked; toast('This day is read-only'); return; }
-  const before = starsFor(d), set = new Set(state.logs[d] || []);
-  if (box.checked) set.add(id); else set.delete(id);
+function applyTick(d, id, on) {
+  const set = new Set(state.logs[d] || []);
+  if (on) set.add(id); else set.delete(id);
   state.logs[d] = state.tasks.map((x) => x.id).filter((x) => set.has(x));
   const op = state.ops[d] = state.ops[d] || { add: [], del: [] };      // what I changed, so a save can be merged with the server's copy
   const drop = (a, x) => a.filter((y) => y !== x);
-  if (box.checked) { op.add = op.add.includes(id) ? op.add : op.add.concat(id); op.del = drop(op.del, id); } else { op.del = op.del.includes(id) ? op.del : op.del.concat(id); op.add = drop(op.add, id); }
-  log((box.checked ? 'tick ' : 'untick ') + id + ' on ' + d);
+  if (on) { op.add = op.add.includes(id) ? op.add : op.add.concat(id); op.del = drop(op.del, id); } else { op.del = op.del.includes(id) ? op.del : op.del.concat(id); op.add = drop(op.add, id); }
+  log((on ? 'tick ' : 'untick ') + id + ' on ' + d);
+}
+function setExtra(d, id, patch) {                                   // amount / note typed on a task; no re-draw so typing is never interrupted
+  if (!editable(d)) return;
+  const e = Object.assign({}, extraOf(d, id), patch), t = state.tasks.find((x) => x.id === id);
+  state.extra[d] = Object.assign({}, state.extra[d], { [id]: e });
+  state.extra[d] = cleanExtra(state.extra[d]); if (!Object.keys(state.extra[d]).length) delete state.extra[d];
+  if ('v' in patch && t && t.target > 0) {                           // an amount at or above the target completes the task; below it, the task is partial
+    const on = e.v !== undefined && e.v >= t.target, was = (state.logs[d] || []).includes(id);
+    if (on !== was) { applyTick(d, id, on); const box = document.querySelector(`[data-task="${id}"][data-day="${d}"]`); if (box) box.checked = on; }
+  }
+  log('note/amount ' + id + ' on ' + d); queue('day:' + d);
+}
+function toggleTask(box) {
+  const id = box.dataset.task, d = box.dataset.day || ui.selected;
+  if (!editable(d)) { box.checked = !box.checked; toast('This day is read-only'); return; }
+  const before = starsFor(d);
+  applyTick(d, id, box.checked);
   queue('day:' + d);
   const after = starsFor(d);
   render();
@@ -510,6 +551,8 @@ function toggleTask(box) {
 }
 
 document.addEventListener('click', async (e) => {
+  const nt = e.target.closest('[data-note-toggle]');
+  if (nt) { e.preventDefault(); ui.note = ui.note === nt.dataset.noteToggle ? '' : nt.dataset.noteToggle; render(); return; }
   const pick = e.target.closest('[data-pick]');
   if (pick) { if (Date.now() - W.zoom.moved < 350) return; select(pick.dataset.pick, true); return; }
   askNotificationOnce();
@@ -569,6 +612,10 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('change', (e) => {
   const t = e.target;
   if (t.matches('[data-task]')) toggleTask(t);
+  else if (t.matches('[data-amount]')) setExtra(t.dataset.day, t.dataset.amount, { v: t.value === '' ? undefined : Math.max(0, Number(t.value)) });
+  else if (t.matches('[data-note]')) setExtra(t.dataset.day, t.dataset.note, { n: t.value.trim().slice(0, 200) });
+  else if (t.matches('[data-target]')) { const task = state.tasks.find((x) => x.id === t.dataset.target); if (task) { const v = Number(t.value); if (v > 0) task.target = v; else { delete task.target; delete task.unit; t.value = ''; } persist(); queue('tasks'); } }
+  else if (t.matches('[data-unit]')) { const task = state.tasks.find((x) => x.id === t.dataset.unit); if (task) { if (task.target > 0) task.unit = t.value.trim().slice(0, 12); persist(); queue('tasks'); } }
   else if (t.matches('[data-rename]')) {                           // empty name: put the default back
     const task = state.tasks.find((x) => x.id === t.dataset.rename), i = state.tasks.indexOf(task);
     if (!t.value.trim()) { t.value = DEFAULT_NAMES[i] || 'Task ' + (i + 1); task.name = t.value; persist(); queue('tasks'); }
