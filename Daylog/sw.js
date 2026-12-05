@@ -1,4 +1,4 @@
-const CACHE = 'jus-daylog-today-v13';
+const CACHE = 'jus-daylog-today-v14';
 const SHELL = ["./", "./index.html", "../styles.css", "../logic.js", "../wheel.js", "../app.js", "../push.js", "../push-sw.js", "../config.js", "./manifest.webmanifest", "../icons/icon.svg", "../icons/icon-192.png", "../icons/icon-512.png"];
 try { importScripts('../push-sw.js'); } catch (e) { /* phone push is optional */ }
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
