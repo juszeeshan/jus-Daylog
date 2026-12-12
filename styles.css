@@ -70,3 +70,12 @@ html{touch-action:pan-x pan-y;-webkit-text-size-adjust:100%}
 .wheel{width:100%;height:auto;display:block}
 .cyclenav{display:flex;align-items:center;gap:8px}
 h2{margin:0}
+
+/* wheel colours: the same softer palette as the previous version */
+:root{--green:#159957;--red:#d84a4a;--amber:#d99a16;--grey:#c9d1dc}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--green:#4cc38a;--red:#f07272;--amber:#e6b84f;--grey:#4b525d}}
+:root[data-theme=dark]{--green:#4cc38a;--red:#f07272;--amber:#e6b84f;--grey:#4b525d}
+.wheel .g{stroke:var(--green)}.wheel .r{stroke:var(--red)}.wheel .p{stroke:var(--amber)}
+.wheel .f,.wheel .z{stroke:var(--grey);opacity:.45}
+.stars .off{color:var(--grey);opacity:.6}
+.wheel .hubnum{fill:var(--text)}.wheel .hub{fill:var(--card);stroke:var(--line)}
