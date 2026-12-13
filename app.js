@@ -31,6 +31,7 @@
   const toast = (m) => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); setTimeout(() => t.classList.remove('on'), 2200); };
 
   /* ---------- the numbers ---------- */
+  const nameOn = (t, d) => { const hit = (t.was || []).slice().sort((x, y) => (x.until < y.until ? -1 : 1)).find((w) => d <= w.until); return hit ? hit.n : t.name; };   // what the task was called on that day
   const doneIds = (d) => ((S.days[d] || {}).done || []).filter((id) => S.tasks.some((t) => t.id === id));
   const stars = (d) => Math.min(5, Math.floor(doneIds(d).length * 5 / BASE));          // 10 tasks = 5 stars, every 2 tasks = 1 star; extra tasks are bonus
   const starsHtml = (n) => '<span class="stars">' + '★'.repeat(n) + '<span class="off">' + '★'.repeat(5 - n) + '</span></span>';
@@ -96,7 +97,7 @@
     return (old.days ? `<div class="card" style="border-color:var(--accent)"><b>Found ${old.days} days of ticks from the old app on this phone</b><p class="muted" style="margin:4px 0 8px">These were saved on this phone and may be newer than the server. Adding them never removes a tick.</p><button class="btn small" data-act="import">Add them to this app</button></div>` : '')
       + `<div class="card"><div class="top"><button class="btn sec small" data-go="-1" aria-label="Previous day">‹</button><div style="text-align:center"><b>${esc(pretty(d))}</b>${d === today() ? '<div class="muted">Today</div>' : ''}</div><button class="btn sec small" data-go="1" aria-label="Next day" ${d >= today() ? 'disabled' : ''}>›</button></div>`
       + `<div style="text-align:center;margin:8px 0">${starsHtml(stars(d))}</div><div class="bar"><i style="width:${Math.min(100, ids.length / n * 100)}%"></i></div><p class="muted" style="text-align:center;margin:6px 0 0">${ids.length} of ${n} done · 🔥 ${streak()} day streak (goal ${S.goal}★)</p></div>`
-      + `<div class="card">${S.tasks.map((t) => `<label class="row"><input type="checkbox" data-tick="${t.id}" ${ids.includes(t.id) ? 'checked' : ''} ${ed ? '' : 'disabled'}><span>${esc(t.name)}</span></label>`).join('')}</div>`
+      + `<div class="card">${S.tasks.map((t) => `<label class="row"><input type="checkbox" data-tick="${t.id}" ${ids.includes(t.id) ? 'checked' : ''} ${ed ? '' : 'disabled'}><span>${esc(nameOn(t, d))}</span></label>`).join('')}</div>`
       + `<div class="card"><label class="f">Missed a day? Jump to any date<input type="date" id="jump" min="${FIRST_DAY}" max="${today()}" value="${d}"></label></div>`;
   }
   function monthView() {
@@ -178,7 +179,16 @@
   document.addEventListener('change', (e) => {
     const t = e.target;
     if (t.dataset.tick) { const d = ui.date; if (!editable(d)) return; touchDay(d, (x) => { const s = new Set(x.done); if (t.checked) s.add(t.dataset.tick); else s.delete(t.dataset.tick); x.done = S.tasks.map((k) => k.id).filter((k) => s.has(k)); }); log((t.checked ? 'tick ' : 'untick ') + t.dataset.tick + ' ' + d); render(); queueSync(); }
-    else if (t.dataset.name) { const task = S.tasks.find((x) => x.id === t.dataset.name); if (task) { task.name = t.value.trim().slice(0, 40) || task.name; touchTasks(); render(); } }
+    else if (t.dataset.name) { const task = S.tasks.find((x) => x.id === t.dataset.name); if (task) {
+      const nv = t.value.trim().slice(0, 40);
+      if (nv && nv !== task.name) {
+        const yest = addDays(today(), -1), usedBefore = Object.keys(S.days).some((d) => d < today() && (S.days[d].done || []).includes(task.id)), was = task.was || [];
+        const keepOld = usedBefore && !confirm('Change this name for all past days too?\n\nOK = yes (use this to fix a typo)\nCancel = past days keep the old name, the new name starts today');
+        if (keepOld && !was.some((w) => w.until === yest)) task.was = was.concat({ n: task.name, until: yest }).slice(-20);
+        task.name = nv;
+      }
+      touchTasks(); render();
+    } }
     else if (t.id === 'jump') { if (/^\d{4}-\d{2}-\d{2}$/.test(t.value) && t.value <= today() && t.value >= FIRST_DAY) { ui.date = t.value; ui.month = t.value.slice(0, 7); render(); } }
     else if (t.id === 'goal') { S.goal = Number(t.value); save(); }
   });

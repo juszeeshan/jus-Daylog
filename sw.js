@@ -1,5 +1,5 @@
 /* Jus Daylog service worker: network first, so a new upload always shows; the cache only makes it open when offline. */
-const CACHE = 'jd-v2-1';
+const CACHE = 'jd-v2-2';
 const FILES = ['./', 'index.html', 'app.js', 'styles.css', 'wheel.js', 'logic.js', 'config.js', 'manifest.webmanifest', 'icons/icon.svg'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).catch(() => {}).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
