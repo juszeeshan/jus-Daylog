@@ -79,3 +79,4 @@ h2{margin:0}
 .wheel .f,.wheel .z{stroke:var(--grey);opacity:.45}
 .stars .off{color:var(--grey);opacity:.6}
 .wheel .hubnum{fill:var(--text)}.wheel .hub{fill:var(--card);stroke:var(--line)}
+.wheel-card{margin-left:-12px;margin-right:-12px;padding:8px 2px 12px;border-radius:14px}.wheel-card .legend,.wheel-card p{padding:0 14px}

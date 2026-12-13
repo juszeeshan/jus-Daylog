@@ -115,7 +115,7 @@
   function wheelView() {
     const T = today(), first = Object.keys(S.days).filter((d) => doneIds(d).length).sort()[0] || T, thisYear = Number(T.slice(0, 4));
     return `<div class="top"><h2>Annual planner</h2><div class="cyclenav"><button class="btn sec small" data-year="-1" aria-label="Previous year">‹</button> <b>${ui.year}</b> <button class="btn sec small" data-year="1" aria-label="Next year" ${ui.year >= thisYear ? 'disabled' : ''}>›</button></div></div>`
-      + `<section class="card"><div class="wheel-wrap" id="zoomwrap"><div class="zoomlayer" id="zoomlayer" style="${W.zoomStyle()}">${W.svg({ logs: logsMap(), tasks: S.tasks, today: T, start: first, cycleYear: ui.year, startMonth: 1, selected: ui.date, label: String(ui.year) })}</div>`
+      + `<section class="card wheel-card"><div class="wheel-wrap" id="zoomwrap"><div class="zoomlayer" id="zoomlayer" style="${W.zoomStyle()}">${W.svg({ logs: logsMap(), tasks: S.tasks, today: T, start: first, cycleYear: ui.year, startMonth: 1, selected: ui.date, label: String(ui.year) })}</div>`
       + `<div class="zoomctl"><button data-zoom="1" aria-label="Zoom in">+</button><button data-zoom="-1" aria-label="Zoom out">−</button><button data-zoom="0" aria-label="Reset zoom">⟲</button><button class="home" data-home="1" aria-label="Back to today">⌂</button></div></div>${LEGEND}`
       + `<p class="muted" style="text-align:center;font-size:12px;margin:6px 0 0">Each day is ${S.tasks.length} lines (outermost = task 1). Tap a day to open it. ⌂ returns to today.</p></section>`
       + dayCard();
